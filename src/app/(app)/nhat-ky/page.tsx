@@ -12,6 +12,7 @@ import { Tag } from "@/components/ui/tag";
 import { LinkButton, buttonClass } from "@/components/ui/button";
 import { DateNav } from "./date-nav";
 import { DeleteVisit } from "./delete-visit";
+import { PayDebt } from "./pay-debt";
 import { LogFilters, type CatalogOption, type LogFilter } from "./filters";
 import { logHref } from "./href";
 
@@ -20,17 +21,20 @@ export const metadata = { title: "Nhật ký" };
 const PAGE_SIZE = 100;
 const COLS = "lg:grid-cols-[120px_minmax(0,1fr)_minmax(0,2fr)_minmax(0,1.6fr)_minmax(0,1fr)_minmax(0,0.7fr)_110px_44px]";
 
-type Search = { from?: string; to?: string; date?: string; q?: string; cust?: string; it?: string; item?: string; by?: string; page?: string };
+type Search = { from?: string; to?: string; date?: string; q?: string; cust?: string; it?: string; item?: string; by?: string; debt?: string; page?: string };
 
 export default async function LogPage({ searchParams }: { searchParams: Promise<Search> }) {
   const user = await requireUser();
   const today = todayStr();
   const sp = await searchParams;
 
-  // ?date= is the old single-day link; from/to default to today.
+  // ?date= is the old single-day link; from/to default to today,
+  // except with ?debt=1 where no dates means every day (old debts matter most).
   const single = isDateStr(sp.date) ? sp.date : undefined;
-  let from = isDateStr(sp.from) ? sp.from : (single ?? today);
-  let to = isDateStr(sp.to) ? sp.to : (single ?? (isDateStr(sp.from) ? today : from));
+  const debt = sp.debt === "1" ? "1" : "";
+  const allDates = !!debt && !single && !isDateStr(sp.from) && !isDateStr(sp.to);
+  let from = allDates ? "" : isDateStr(sp.from) ? sp.from : (single ?? today);
+  let to = allDates ? "" : isDateStr(sp.to) ? sp.to : (single ?? (isDateStr(sp.from) ? today : from));
   if (from > to) [from, to] = [to, from];
   const id = (s?: string) => (/^\d+$/.test(s ?? "") ? s! : "");
   const by = id(sp.by);
@@ -38,12 +42,13 @@ export default async function LogPage({ searchParams }: { searchParams: Promise<
   const cust = q ? id(sp.cust) : "";
   const item = (sp.item ?? "").trim();
   const it = item && /^[spk]\d+$/.test(sp.it ?? "") ? sp.it! : "";
-  const filter: LogFilter = { from, to, q, cust, item, it, by };
+  const filter: LogFilter = { from, to, q, cust, item, it, by, debt };
   const page = Math.max(1, parseInt(sp.page ?? "1", 10) || 1);
-  const oneDay = from === to;
-  const dirty = !(oneDay && from === today) || !!(filter.q || filter.item || filter.by);
+  const oneDay = !allDates && from === to;
+  const dirty = !(oneDay && from === today) || !!(filter.q || filter.item || filter.by || filter.debt);
 
-  const and: Prisma.VisitWhereInput[] = [{ visitDate: { gte: strToDate(from), lte: strToDate(to) } }];
+  const and: Prisma.VisitWhereInput[] = allDates ? [] : [{ visitDate: { gte: strToDate(from), lte: strToDate(to) } }];
+  if (filter.debt) and.push({ debt: { gt: 0 } });
   if (filter.by) and.push({ createdBy: Number(filter.by) });
   if (filter.cust) and.push({ customerId: Number(filter.cust) });
   else if (filter.q) and.push({ customerId: { in: await searchCustomerIds(filter.q, 5000) } });
@@ -70,7 +75,7 @@ export default async function LogPage({ searchParams }: { searchParams: Promise<
   const where: Prisma.VisitWhereInput = { AND: and };
 
   const named = { select: { id: true, name: true, active: true }, orderBy: [{ active: "desc" as const }, { name: "asc" as const }] };
-  const [count, visits, users, svc, prod, pkg, services, products, packages] = await Promise.all([
+  const [count, visits, users, svc, prod, pkg, owed, services, products, packages] = await Promise.all([
     db.visit.count({ where }),
     db.visit.findMany({
       where,
@@ -101,6 +106,7 @@ export default async function LogPage({ searchParams }: { searchParams: Promise<
     db.visitItem.aggregate({ where: { visit: where }, _sum: { price: true } }),
     db.productSale.aggregate({ where: { visit: where }, _sum: { price: true } }),
     db.customerPackage.aggregate({ where: { visit: where }, _sum: { paidAmount: true } }),
+    db.visit.aggregate({ where, _sum: { debt: true } }),
     db.service.findMany(named),
     db.product.findMany(named),
     db.package.findMany(named),
@@ -119,6 +125,7 @@ export default async function LogPage({ searchParams }: { searchParams: Promise<
       v.packagesSold.reduce((s, p) => s + p.paidAmount, 0),
   }));
   const sum = (svc._sum.price ?? 0) + (prod._sum.price ?? 0) + (pkg._sum.paidAmount ?? 0);
+  const debtSum = owed._sum.debt ?? 0;
   const pages = Math.max(1, Math.ceil(count / PAGE_SIZE));
   const isOwner = user.role === "owner";
 
@@ -131,7 +138,9 @@ export default async function LogPage({ searchParams }: { searchParams: Promise<
         actions={oneDay ? <DateNav filter={filter} today={today} /> : undefined}
       >
         <p className="num mt-1 text-ink-soft">
-          {oneDay ? (
+          {allDates ? (
+            "Mọi ngày"
+          ) : oneDay ? (
             <>
               {relativeDay(from, today)}
               {from !== today && ` · ${fmtDate(from)}`}
@@ -140,6 +149,7 @@ export default async function LogPage({ searchParams }: { searchParams: Promise<
             `${fmtDate(from)} – ${fmtDate(to)}`
           )}{" "}
           · {count} lượt · {fmtMoney(sum)}
+          {debtSum > 0 && <span className="font-medium text-lotus"> · nợ {fmtMoney(debtSum)}</span>}
         </p>
       </PageHeader>
 
@@ -159,7 +169,11 @@ export default async function LogPage({ searchParams }: { searchParams: Promise<
             )
           }
         >
-          {dirty ? "Không có lượt khách nào khớp điều kiện lọc." : "Chưa có lượt khách nào hôm nay."}
+          {filter.debt && !filter.q && !filter.item && !filter.by
+            ? "Không còn lượt nào nợ tiền."
+            : dirty
+              ? "Không có lượt khách nào khớp điều kiện lọc."
+              : "Chưa có lượt khách nào hôm nay."}
         </Empty>
       ) : (
         <div className="overflow-hidden rounded-[var(--radius-panel)] border border-money/30 bg-surface">
@@ -227,9 +241,15 @@ export default async function LogPage({ searchParams }: { searchParams: Promise<
                     )}
                   </div>
                   <span className="hidden text-sm text-ink-soft lg:block">{v.creator?.fullName ?? "—"}</span>
-                  <span className="num col-start-2 row-start-1 text-right font-semibold text-money-ink lg:col-start-auto lg:row-start-auto">
-                    {fmtMoney(total)}
-                  </span>
+                  <div className="col-start-2 row-start-1 flex flex-col items-end gap-1 text-right lg:col-start-auto lg:row-start-auto">
+                    <span className="num font-semibold text-money-ink">{fmtMoney(total)}</span>
+                    {v.debt > 0 && (
+                      <>
+                        <span className="num text-sm font-medium text-lotus">Nợ {fmtMoney(v.debt)}</span>
+                        <PayDebt id={v.id} debt={v.debt} label={`${v.customer.name} · ${day} ${time}`} />
+                      </>
+                    )}
+                  </div>
                   <div className="col-start-2 row-start-2 flex justify-end lg:col-start-auto lg:row-start-auto lg:-mt-1.5">
                     {isOwner && <DeleteVisit id={v.id} label={`${v.customer.name} · ${day} ${time}`} />}
                   </div>

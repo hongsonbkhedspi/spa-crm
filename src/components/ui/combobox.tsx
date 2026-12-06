@@ -1,6 +1,6 @@
 "use client";
 import { forwardRef, useEffect, useId, useImperativeHandle, useMemo, useRef, useState } from "react";
-import { Search } from "lucide-react";
+import { Check, Search } from "lucide-react";
 import { fold } from "@/lib/format";
 import { cn } from "@/lib/utils";
 
@@ -35,11 +35,16 @@ type Props = {
   defaultQuery?: string;
   /** Called on every keystroke (not on select). */
   onQueryChange?: (q: string) => void;
+  /**
+   * Multi-select: rows show a checkbox ticked for these values, a tap toggles the row
+   * (onSelect is called either way) and the list stays open until "Đóng".
+   */
+  selected?: number[];
 };
 
 /** Searchable combobox. ↑/↓ to move, Enter to pick, Esc to close. */
 export const Combobox = forwardRef<ComboboxHandle, Props>(function Combobox(
-  { items, load, onSelect, placeholder, autoFocus, clearOnSelect = true, footer, exclude, id, className, name, defaultQuery, onQueryChange },
+  { items, load, onSelect, placeholder, autoFocus, clearOnSelect = true, footer, exclude, id, className, name, defaultQuery, onQueryChange, selected },
   ref,
 ) {
   const listId = useId();
@@ -85,8 +90,12 @@ export const Combobox = forwardRef<ComboboxHandle, Props>(function Combobox(
 
   useEffect(() => setActive(0), [q]);
 
+  const multi = selected !== undefined;
+  const selectedSet = useMemo(() => new Set(selected ?? []), [selected]);
+
   function pick(item: ComboItem) {
     onSelect(item);
+    if (multi) return; // keep the query and the list open to tick more
     setQ(clearOnSelect ? "" : item.label);
     setOpen(clearOnSelect);
     if (clearOnSelect) inputRef.current?.focus();
@@ -111,6 +120,11 @@ export const Combobox = forwardRef<ComboboxHandle, Props>(function Combobox(
   }
 
   const close = () => setOpen(false);
+  const done = () => {
+    setOpen(false);
+    setQ("");
+    inputRef.current?.blur(); // also hides the iOS keyboard
+  };
 
   return (
     <div className={cn("relative", className)}>
@@ -134,19 +148,33 @@ export const Combobox = forwardRef<ComboboxHandle, Props>(function Combobox(
             onQueryChange?.(e.target.value);
           }}
           onFocus={() => setOpen(true)}
+          onClick={() => setOpen(true)}
           onBlur={() => setTimeout(close, 150)}
           onKeyDown={onKeyDown}
           className="w-full min-h-11 rounded-[var(--radius-field)] border border-line-strong bg-surface pl-9 pr-3 text-base placeholder:text-muted/80 focus:border-jade focus:outline-none focus:ring-2 focus:ring-jade/20"
         />
       </div>
-      {open && (results.length > 0 || footer || (load && q)) && (
+      {open && (results.length > 0 || footer || multi || (load && q)) && (
         <div className="absolute inset-x-0 top-full z-30 mt-1 overflow-hidden rounded-[var(--radius-field)] border border-line bg-surface shadow-xl">
+          {/* At the top: at the bottom it hides behind the fixed save bar / bottom nav on phones */}
+          {multi && (
+            <div className="flex items-center justify-between gap-3 border-b border-line px-3 py-1.5" onMouseDown={(e) => e.preventDefault()}>
+              <span className="text-sm text-muted">Đã chọn {selectedSet.size}</span>
+              <button
+                type="button"
+                onClick={done}
+                className="min-h-11 rounded-full bg-jade px-5 text-sm font-semibold text-white hover:bg-jade-deep md:min-h-9"
+              >
+                Đóng
+              </button>
+            </div>
+          )}
           <ul id={listId} role="listbox" className="max-h-72 overflow-y-auto py-1">
             {results.map((item, i) => (
               <li
                 key={item.value}
                 role="option"
-                aria-selected={i === active}
+                aria-selected={multi ? selectedSet.has(item.value) : i === active}
                 onMouseDown={(e) => e.preventDefault()}
                 onClick={() => pick(item)}
                 onMouseEnter={() => setActive(i)}
@@ -155,7 +183,18 @@ export const Combobox = forwardRef<ComboboxHandle, Props>(function Combobox(
                   i === active && "bg-jade-wash",
                 )}
               >
-                <span className="truncate font-medium">{item.label}</span>
+                {multi && (
+                  <span
+                    aria-hidden
+                    className={cn(
+                      "grid size-5 shrink-0 place-items-center rounded-md border",
+                      selectedSet.has(item.value) ? "border-jade bg-jade text-white" : "border-line-strong bg-surface",
+                    )}
+                  >
+                    {selectedSet.has(item.value) && <Check className="size-3.5" strokeWidth={3} />}
+                  </span>
+                )}
+                <span className={cn("truncate font-medium", multi && "min-w-0 flex-1")}>{item.label}</span>
                 {item.sub && <span className="num shrink-0 text-xs text-muted">{item.sub}</span>}
               </li>
             ))}

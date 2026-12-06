@@ -7,6 +7,7 @@ import { run, UserError, type ActionResult } from "@/lib/action";
 import { dateToStr, isDateStr, isTimeStr, strToDate, toInstant, todayStr } from "@/lib/dates";
 import { deductSession, expireOverduePackages } from "@/lib/packages";
 import { computeRunOut } from "@/lib/products";
+import { fmtMoney } from "@/lib/format";
 
 export type CustomerPackageCtx = {
   id: number;
@@ -49,7 +50,8 @@ export async function getCustomerPackages(customerId: number): Promise<CustomerP
 
 const PkgRef = z.union([
   z.object({ kind: z.literal("existing"), itemId: z.number().int() }),
-  z.object({ kind: z.literal("new"), serviceId: z.number().int() }),
+  /** `sale` = the `ref` of a package in `packageSales`. */
+  z.object({ kind: z.literal("new"), sale: z.number().int(), serviceId: z.number().int() }),
 ]);
 
 const VisitInput = z.object({
@@ -72,20 +74,28 @@ const VisitInput = z.object({
       price: z.number().int().min(0),
     }),
   ),
-  packageSale: z
-    .object({
-      packageId: z.number().int(),
-      price: z.number().int().min(0),
-      expiryDate: z.string().refine(isDateStr).nullable(),
-      items: z.array(z.object({ serviceId: z.number().int(), sessions: z.number().int().min(1).max(500) })).min(1),
-    })
-    .nullable(),
+  /** Packages sold in this visit; `ref` is a client key that lines and `next` point at. */
+  packageSales: z
+    .array(
+      z.object({
+        ref: z.number().int(),
+        packageId: z.number().int(),
+        price: z.number().int().min(0),
+        expiryDate: z.string().refine(isDateStr).nullable(),
+        items: z.array(z.object({ serviceId: z.number().int(), sessions: z.number().int().min(1).max(500) })).min(1),
+      }),
+    )
+    .max(20),
+  /** Money received now; the rest of the total becomes the visit's debt. Omitted = paid in full. */
+  received: z.number().int().min(0).optional(),
   next: z
     .object({
       date: z.string().refine(isDateStr),
       time: z.string().refine(isTimeStr),
       serviceId: z.number().int().nullable(),
-      pkg: z.union([z.object({ kind: z.literal("existing"), id: z.number().int() }), z.object({ kind: z.literal("new") })]).nullable(),
+      pkg: z
+        .union([z.object({ kind: z.literal("existing"), id: z.number().int() }), z.object({ kind: z.literal("new"), sale: z.number().int() })])
+        .nullable(),
       note: z.string().max(500).optional(),
     })
     .nullable(),
@@ -96,12 +106,32 @@ export type VisitInput = z.input<typeof VisitInput>;
 export async function saveVisit(raw: VisitInput): Promise<ActionResult<{ visitId: number | null }>> {
   return run(async () => {
     const user = await requireUser();
-    const input = VisitInput.parse(raw);
-    if (!input.lines.length && !input.products.length && !input.packageSale) {
+    const parsed = VisitInput.safeParse(raw);
+    if (!parsed.success) {
+      const issue = parsed.error.issues[0];
+      if (issue?.path[0] === "packageSales" && issue.path[2] === "items") {
+        throw new UserError("Gói này chưa có dịch vụ nào. Vào Danh mục › Gói để thêm dịch vụ");
+      }
+      console.error(parsed.error);
+      throw new UserError("Dữ liệu không hợp lệ, hãy kiểm tra lại");
+    }
+    const input = parsed.data;
+    if (!input.lines.length && !input.products.length && !input.packageSales.length) {
       throw new UserError("Chọn ít nhất một dịch vụ, mỹ phẩm hoặc gói");
+    }
+    if (new Set(input.packageSales.map((s) => s.ref)).size !== input.packageSales.length) {
+      throw new UserError("Dữ liệu gói không hợp lệ, hãy thử lại");
     }
     const customer = await db.customer.findUnique({ where: { id: input.customerId } });
     if (!customer) throw new UserError("Không tìm thấy khách");
+
+    // Same sum as the Nhật ký row total: services not paid by a package + products + packages sold.
+    const total =
+      input.lines.reduce((s, l) => s + (l.pkg ? 0 : l.price), 0) +
+      input.products.reduce((s, p) => s + p.price, 0) +
+      input.packageSales.reduce((s, p) => s + p.price, 0);
+    const received = input.received ?? total;
+    if (received > total) throw new UserError("Số tiền nhận lớn hơn tổng thu");
 
     const summary: string[] = [];
 
@@ -113,32 +143,34 @@ export async function saveVisit(raw: VisitInput): Promise<ActionResult<{ visitId
           visitDate: strToDate(input.visitDate),
           note: input.note?.trim() || null,
           createdBy: user.id,
+          debt: total - received,
+          ...(received > 0 && { payments: { create: { amount: received, createdBy: user.id } } }),
         },
       });
 
-      // 2. Package sold in this visit
-      const newItemByService = new Map<number, number>();
-      let newPackageId: number | null = null;
-      if (input.packageSale) {
-        const tpl = await tx.package.findUnique({ where: { id: input.packageSale.packageId } });
+      // 2. Packages sold in this visit, keyed by the client's ref
+      const sold = new Map<number, { packageId: number; itemByService: Map<number, number> }>();
+      for (const sale of input.packageSales) {
+        const tpl = await tx.package.findUnique({ where: { id: sale.packageId } });
         if (!tpl) throw new UserError("Không tìm thấy gói");
         const cp = await tx.customerPackage.create({
           data: {
             customerId: customer.id,
             packageId: tpl.id,
             purchaseDate: strToDate(input.visitDate),
-            paidAmount: input.packageSale.price,
-            expiryDate: input.packageSale.expiryDate ? strToDate(input.packageSale.expiryDate) : null,
+            paidAmount: sale.price,
+            expiryDate: sale.expiryDate ? strToDate(sale.expiryDate) : null,
             createdBy: user.id,
             visitId: visit.id,
             items: {
-              create: input.packageSale.items.map((i) => ({ serviceId: i.serviceId, totalSessions: i.sessions })),
+              create: sale.items.map((i) => ({ serviceId: i.serviceId, totalSessions: i.sessions })),
             },
           },
           include: { items: true },
         });
-        newPackageId = cp.id;
-        for (const it of cp.items) if (!newItemByService.has(it.serviceId)) newItemByService.set(it.serviceId, it.id);
+        const itemByService = new Map<number, number>();
+        for (const it of cp.items) if (!itemByService.has(it.serviceId)) itemByService.set(it.serviceId, it.id);
+        sold.set(sale.ref, { packageId: cp.id, itemByService });
         summary.push(`Đã bán ${tpl.name}`);
       }
 
@@ -147,7 +179,7 @@ export async function saveVisit(raw: VisitInput): Promise<ActionResult<{ visitId
         let itemId: number | null = null;
         if (line.pkg?.kind === "existing") itemId = line.pkg.itemId;
         if (line.pkg?.kind === "new") {
-          itemId = newItemByService.get(line.pkg.serviceId) ?? null;
+          itemId = sold.get(line.pkg.sale)?.itemByService.get(line.pkg.serviceId) ?? null;
           if (!itemId) throw new UserError("Gói mới không có dịch vụ này");
         }
         let sessionNo: number | null = null;
@@ -201,7 +233,7 @@ export async function saveVisit(raw: VisitInput): Promise<ActionResult<{ visitId
         const scheduledAt = toInstant(input.next.date, input.next.time);
         let customerPackageId: number | null = null;
         if (input.next.pkg?.kind === "existing") customerPackageId = input.next.pkg.id;
-        if (input.next.pkg?.kind === "new") customerPackageId = newPackageId;
+        if (input.next.pkg?.kind === "new") customerPackageId = sold.get(input.next.pkg.sale)?.packageId ?? null;
         await tx.appointment.create({
           data: {
             customerId: customer.id,
@@ -227,6 +259,7 @@ export async function saveVisit(raw: VisitInput): Promise<ActionResult<{ visitId
       return visit.id;
     });
 
+    if (received < total) summary.push(`còn nợ ${fmtMoney(total - received)}`);
     revalidatePath("/", "layout");
     return { ok: true, data: { visitId }, message: ["Đã lưu", ...summary].join(" · ") };
   });

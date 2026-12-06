@@ -2,7 +2,7 @@
 import { useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { SlidersHorizontal } from "lucide-react";
-import { Input, Select } from "@/components/ui/input";
+import { Checkbox, Input, Select } from "@/components/ui/input";
 import { Combobox, type ComboItem } from "@/components/ui/combobox";
 import { searchCustomers } from "@/lib/client-api";
 import { Button, buttonClass } from "@/components/ui/button";
@@ -12,7 +12,7 @@ import { cn } from "@/lib/utils";
  * `cust` / `it` = a customer / catalog item picked from the suggestions (exact match);
  * otherwise `q` / `item` are free-text searches.
  */
-export type LogFilter = { from: string; to: string; q: string; cust: string; by: string; item: string; it: string };
+export type LogFilter = { from: string; to: string; q: string; cust: string; by: string; item: string; it: string; debt: string };
 
 /** `ref` = kind letter + id: s = service, p = product, k = package. */
 export type CatalogOption = { ref: string; name: string; active: boolean };
@@ -112,6 +112,21 @@ export function LogFilters({
       </div>
       <div className="mt-3 flex flex-wrap items-center gap-2">
         <Button type="submit">Lọc</Button>
+        <label className="flex min-h-11 items-center gap-2 rounded-[var(--radius-field)] px-2 text-sm font-medium text-ink-soft">
+          <Checkbox
+            name="debt"
+            value="1"
+            defaultChecked={!!filter.debt}
+            onChange={(e) => {
+              // Debts from any day: drop the dates (default today) when switching on.
+              const f = formRef.current;
+              if (!f) return;
+              if (e.target.checked) for (const n of ["from", "to"]) (f.elements.namedItem(n) as HTMLInputElement).value = "";
+              f.requestSubmit();
+            }}
+          />
+          Còn nợ
+        </label>
         <button
           type="button"
           onClick={() => setOpen((o) => !o)}

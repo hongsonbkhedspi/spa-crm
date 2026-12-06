@@ -2,7 +2,7 @@
 import { useEffect, useMemo, useRef, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import { toast } from "sonner";
-import { AlertTriangle, CalendarDays, Droplet, Gift, Minus, Plus, Sparkles, Users, X, type LucideIcon } from "lucide-react";
+import { AlertTriangle, CalendarDays, Droplet, Gift, Minus, Plus, Sparkles, Users, Wallet, X, type LucideIcon } from "lucide-react";
 import { CustomerPicker } from "@/components/customer-picker";
 import { Combobox, type ComboboxHandle } from "@/components/ui/combobox";
 import { Button } from "@/components/ui/button";
@@ -40,11 +40,12 @@ export type Prefill = {
   appointmentLabel?: string;
 };
 
-/** "e:<itemId>" = existing package item, "n:<serviceId>" = package sold in this visit. */
+/** "e:<itemId>" = existing package item, "n:<saleKey>:<serviceId>" = package sold in this visit. */
 type PkgChoice = string | null;
 type Line = { key: number; serviceId: number; price: number; pkg: PkgChoice };
 type ProductLine = { key: number; productId: number; qty: number; price: number };
 type PackageSale = {
+  key: number;
   packageId: number;
   price: number;
   expiryDate: string | null;
@@ -59,8 +60,11 @@ type PkgOption = {
   expired: boolean;
   expiryDate: string | null;
   intervalDays: number | null;
-  packageRef: { kind: "existing"; id: number } | { kind: "new" };
+  packageRef: { kind: "existing"; id: number } | { kind: "new"; sale: number };
 };
+
+const newChoice = (saleKey: number, serviceId: number) => `n:${saleKey}:${serviceId}`;
+const isNewChoiceOf = (choice: PkgChoice, saleKey: number) => !!choice?.startsWith(`n:${saleKey}:`);
 
 const TIMES = Array.from({ length: 28 }, (_, i) => {
   const m = 7 * 60 + i * 30;
@@ -104,11 +108,13 @@ export function RecordForm({
   const [lines, setLines] = useState<Line[]>([]);
   const [products, setProducts] = useState<ProductLine[]>([]);
   const [showProducts, setShowProducts] = useState(false);
-  const [sale, setSale] = useState<PackageSale | null>(null);
+  const [sales, setSales] = useState<PackageSale[]>([]);
   const [showSale, setShowSale] = useState(false);
   const [visitDate, setVisitDate] = useState(today);
   const [note, setNote] = useState("");
   const [allowExpired, setAllowExpired] = useState(false);
+  /** Money the customer hands over now; null = follows the total (paid in full). */
+  const [received, setReceived] = useState<number | null>(null);
 
   const [nextOn, setNextOn] = useState(true);
   const [nextTouched, setNextTouched] = useState(false);
@@ -132,7 +138,7 @@ export function RecordForm({
       setPackages(p);
       // Coming from an appointment: add its service once packages are known.
       if (prefill.serviceId && customer.id === prefill.customer?.id) {
-        setLines((ls) => (ls.length ? ls : [makeLine(prefill.serviceId!, p, [], null, prefill.customerPackageId)]));
+        setLines((ls) => (ls.length ? ls : [makeLine(prefill.serviceId!, p, [], [], prefill.customerPackageId)]));
       }
     });
     return () => {
@@ -146,7 +152,7 @@ export function RecordForm({
   }, [customer]);
 
   /** All package options for a service, with remaining counts after this form's other lines. */
-  function optionsFor(serviceId: number, pkgs: CustomerPackageCtx[], currentLines: Line[], s: PackageSale | null, exceptKey?: number): PkgOption[] {
+  function optionsFor(serviceId: number, pkgs: CustomerPackageCtx[], currentLines: Line[], ss: PackageSale[], exceptKey?: number): PkgOption[] {
     const usedInForm = (choice: string) => currentLines.filter((l) => l.pkg === choice && l.key !== exceptKey).length;
     const opts: PkgOption[] = [];
     for (const cp of pkgs) {
@@ -167,11 +173,11 @@ export function RecordForm({
         });
       }
     }
-    if (s) {
+    for (const s of ss) {
       const it = s.items.find((i) => i.serviceId === serviceId);
       const tpl = packageMap.get(s.packageId);
       if (it && tpl) {
-        const choice = `n:${serviceId}`;
+        const choice = newChoice(s.key, serviceId);
         const used = usedInForm(choice);
         opts.push({
           choice,
@@ -182,24 +188,29 @@ export function RecordForm({
           expired: false,
           expiryDate: s.expiryDate,
           intervalDays: tpl.intervalDays,
-          packageRef: { kind: "new" },
+          packageRef: { kind: "new", sale: s.key },
         });
       }
     }
     return opts;
   }
 
-  function makeLine(serviceId: number, pkgs: CustomerPackageCtx[], current: Line[], s: PackageSale | null, preferPackageId?: number | null): Line {
+  function makeLine(serviceId: number, pkgs: CustomerPackageCtx[], current: Line[], ss: PackageSale[], preferPackageId?: number | null): Line {
     const svc = services.get(serviceId);
-    const opts = optionsFor(serviceId, pkgs, current, s).filter((o) => o.remaining > 0);
+    const opts = optionsFor(serviceId, pkgs, current, ss).filter((o) => o.remaining > 0);
     const preferred =
       (preferPackageId && opts.find((o) => o.packageRef.kind === "existing" && o.packageRef.id === preferPackageId)) ||
       opts.find((o) => !o.expired); // earliest expiry first (server order)
     return { key: keySeq++, serviceId, price: svc?.price ?? 0, pkg: preferred ? preferred.choice : null };
   }
 
-  function addService(serviceId: number) {
-    setLines((ls) => [...ls, makeLine(serviceId, packages, ls, sale)]);
+  /** Tick adds a line for the service, untick removes its line(s). */
+  function toggleService(serviceId: number) {
+    setLines((ls) =>
+      ls.some((l) => l.serviceId === serviceId)
+        ? ls.filter((l) => l.serviceId !== serviceId)
+        : [...ls, makeLine(serviceId, packages, ls, sales)],
+    );
   }
 
   function updateLine(key: number, patch: Partial<Line>) {
@@ -207,23 +218,47 @@ export function RecordForm({
   }
 
   /** `tpl` is passed for a package created inline, before `packageMap` has it. */
-  function chooseSale(packageId: number, tpl = packageMap.get(packageId)) {
+  /** Tick sells the package in this visit, untick drops it. */
+  function toggleSale(packageId: number, tpl = packageMap.get(packageId)) {
+    const existing = sales.find((s) => s.packageId === packageId);
+    if (existing) return removeSale(existing.key);
+    addSale(packageId, tpl);
+  }
+
+  /** `tpl` is passed for a package created inline, before `packageMap` has it. */
+  function addSale(packageId: number, tpl = packageMap.get(packageId)) {
     if (!tpl) return;
+    if (!tpl.items.length) {
+      toast.error(`Gói "${tpl.name}" chưa có dịch vụ nào. Vào Danh mục › Gói để thêm dịch vụ`);
+      return;
+    }
     const s: PackageSale = {
+      key: keySeq++,
       packageId,
       price: tpl.price,
       expiryDate: tpl.validityDays ? addDays(visitDate, tpl.validityDays) : null,
       items: tpl.items.map((i) => ({ ...i })),
     };
-    setSale(s);
+    setSales((ss) => [...ss, s]);
     // First session of the new package can be deducted right away.
     setLines((ls) =>
-      ls.map((l) => (l.pkg === null && s.items.some((i) => i.serviceId === l.serviceId) ? { ...l, pkg: `n:${l.serviceId}` } : l)),
+      ls.map((l) =>
+        l.pkg === null && s.items.some((i) => i.serviceId === l.serviceId) ? { ...l, pkg: newChoice(s.key, l.serviceId) } : l,
+      ),
     );
   }
 
-  function removeSale() {
-    setSale(null);
+  function updateSale(key: number, patch: Partial<PackageSale>) {
+    setSales((ss) => ss.map((s) => (s.key === key ? { ...s, ...patch } : s)));
+  }
+
+  function removeSale(key: number) {
+    setSales((ss) => ss.filter((s) => s.key !== key));
+    setLines((ls) => ls.map((l) => (isNewChoiceOf(l.pkg, key) ? { ...l, pkg: null } : l)));
+  }
+
+  function closeSales() {
+    setSales([]);
     setShowSale(false);
     setQuick((q) => (q?.kind === "package" ? null : q));
     setLines((ls) => ls.map((l) => (l.pkg?.startsWith("n:") ? { ...l, pkg: null } : l)));
@@ -232,9 +267,9 @@ export function RecordForm({
   // ---- Derived values -----------------------------------------------------
 
   const lineOptions = useMemo(
-    () => new Map(lines.map((l) => [l.key, optionsFor(l.serviceId, packages, lines, sale, l.key)])),
+    () => new Map(lines.map((l) => [l.key, optionsFor(l.serviceId, packages, lines, sales, l.key)])),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [lines, packages, sale, visitDate],
+    [lines, packages, sales, visitDate],
   );
   const chosenOption = (l: Line) => (l.pkg ? lineOptions.get(l.key)?.find((o) => o.choice === l.pkg) ?? null : null);
   const usesExpired = lines.some((l) => chosenOption(l)?.expired);
@@ -242,7 +277,9 @@ export function RecordForm({
   const total =
     lines.reduce((s, l) => s + (l.pkg ? 0 : l.price), 0) +
     products.reduce((s, p) => s + p.price, 0) +
-    (sale?.price ?? 0);
+    sales.reduce((s, x) => s + x.price, 0);
+  const paid = received ?? total;
+  const debt = total - paid;
 
   // Suggested next appointment: package interval if a session came from a package, else smallest recall.
   const suggestion = useMemo(() => {
@@ -274,14 +311,15 @@ export function RecordForm({
     const line = lines.find((l) => l.serviceId === nextServiceId && l.pkg);
     const opt = line ? chosenOption(line) : null;
     if (opt) {
-      if (opt.packageRef.kind === "new") return { kind: "new" };
+      if (opt.packageRef.kind === "new") return { kind: "new", sale: opt.packageRef.sale };
       // Only link when sessions will remain after today.
       if (opt.remaining - 1 > 0) return { kind: "existing", id: opt.packageRef.id };
       return null;
     }
     const cp = packages.find((p) => p.items.some((i) => i.serviceId === nextServiceId && i.used < i.total));
     if (cp) return { kind: "existing", id: cp.id };
-    if (sale?.items.some((i) => i.serviceId === nextServiceId)) return { kind: "new" };
+    const s = sales.find((x) => x.items.some((i) => i.serviceId === nextServiceId));
+    if (s) return { kind: "new", sale: s.key };
     return null;
   }
 
@@ -293,10 +331,11 @@ export function RecordForm({
     setLines([]);
     setProducts([]);
     setShowProducts(false);
-    setSale(null);
+    setSales([]);
     setShowSale(false);
     setNote("");
     setAllowExpired(false);
+    setReceived(null);
     setNextOn(true);
     setNextTouched(false);
     setNextNote("");
@@ -307,7 +346,10 @@ export function RecordForm({
   function save() {
     if (pending) return;
     if (!customer) return void toast.error("Chọn khách trước");
-    if (!lines.length && !products.length && !sale) return void toast.error("Chọn ít nhất một dịch vụ");
+    if (!lines.length && !products.length && !sales.length) return void toast.error("Chọn ít nhất một dịch vụ");
+    const empty = sales.find((s) => !s.items.length);
+    if (empty) return void toast.error(`Gói "${packageMap.get(empty.packageId)?.name}" chưa có dịch vụ nào`);
+    if (paid > total) return void toast.error("Số tiền nhận lớn hơn tổng thu");
     if (usesExpired && !allowExpired) return void toast.error("Xác nhận trừ buổi của gói đã hết hạn");
     for (const l of lines) {
       const o = chosenOption(l);
@@ -326,10 +368,11 @@ export function RecordForm({
           ? null
           : l.pkg.startsWith("e:")
             ? { kind: "existing", itemId: Number(l.pkg.slice(2)) }
-            : { kind: "new", serviceId: Number(l.pkg.slice(2)) },
+            : { kind: "new", sale: Number(l.pkg.split(":")[1]), serviceId: Number(l.pkg.split(":")[2]) },
       })),
       products: products.map((p) => ({ productId: p.productId, quantity: p.qty, price: p.price })),
-      packageSale: sale,
+      received: paid,
+      packageSales: sales.map((s) => ({ ref: s.key, packageId: s.packageId, price: s.price, expiryDate: s.expiryDate, items: s.items })),
       next: nextOn
         ? { date: nextDate, time: nextTime, serviceId: nextServiceId, pkg: nextPackageRef(), note: nextNote }
         : null,
@@ -365,8 +408,12 @@ export function RecordForm({
     () => catalog.products.map((p) => ({ value: p.id, label: p.name, sub: fmtMoney(p.price) })),
     [catalog.products],
   );
+  const selectedServiceIds = useMemo(() => [...new Set(lines.map((l) => l.serviceId))], [lines]);
+  const selectedProductIds = useMemo(() => [...new Set(products.map((p) => p.productId))], [products]);
+  const selectedPackageIds = useMemo(() => sales.map((s) => s.packageId), [sales]);
   const packageItems = useMemo(
-    () => catalog.packages.map((p) => ({ value: p.id, label: p.name, sub: fmtMoney(p.price) })),
+    () =>
+      catalog.packages.map((p) => ({ value: p.id, label: p.name, sub: p.items.length ? fmtMoney(p.price) : "Chưa có dịch vụ" })),
     [catalog.packages],
   );
 
@@ -409,7 +456,8 @@ export function RecordForm({
             <Combobox
               ref={serviceRef}
               items={serviceItems}
-              onSelect={(i) => addService(i.value)}
+              onSelect={(i) => toggleService(i.value)}
+              selected={selectedServiceIds}
               placeholder="Tìm dịch vụ"
               id="service"
               footer={
@@ -513,9 +561,15 @@ export function RecordForm({
               <Combobox
                 items={productItems}
                 autoFocus={products.length === 0}
+                selected={selectedProductIds}
                 onSelect={(i) => {
                   const p = productMap.get(i.value)!;
-                  setProducts((ps) => [...ps, { key: keySeq++, productId: p.id, qty: 1, price: p.price }]);
+                  // Tick adds a line, untick removes the product's line(s)
+                  setProducts((ps) =>
+                    ps.some((x) => x.productId === p.id)
+                      ? ps.filter((x) => x.productId !== p.id)
+                      : [...ps, { key: keySeq++, productId: p.id, qty: 1, price: p.price }],
+                  );
                 }}
                 placeholder="Tìm mỹ phẩm"
                 footer={
@@ -556,9 +610,9 @@ export function RecordForm({
         ) : null}
 
         {/* Package sale */}
-        {showSale || sale ? (
-          <Section title="Bán gói liệu trình" topic="pkg" icon={Gift} onClose={removeSale}>
-            {!sale && quick?.kind === "package" ? (
+        {showSale || sales.length ? (
+          <Section title="Bán gói liệu trình" topic="pkg" icon={Gift} onClose={closeSales}>
+            {quick?.kind === "package" ? (
               <QuickPackage
                 name={quick.name}
                 services={catalog.services}
@@ -567,14 +621,15 @@ export function RecordForm({
                 onCreated={(p) => {
                   setQuick(null);
                   setCatalog((c) => ({ ...c, packages: [...c.packages, p].sort((a, b) => a.name.localeCompare(b.name, "vi")) }));
-                  chooseSale(p.id, p);
+                  addSale(p.id, p);
                 }}
               />
-            ) : !sale ? (
+            ) : (
               <Combobox
                 items={packageItems}
-                autoFocus
-                onSelect={(i) => chooseSale(i.value)}
+                autoFocus={sales.length === 0}
+                selected={selectedPackageIds}
+                onSelect={(i) => toggleSale(i.value)}
                 placeholder="Chọn gói"
                 footer={
                   canEditCatalog
@@ -584,53 +639,56 @@ export function RecordForm({
                     : undefined
                 }
               />
-            ) : (
-              <div className="flex flex-col gap-3">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="font-semibold">{packageMap.get(sale.packageId)?.name}</span>
-                  <Button variant="quiet" size="sm" onClick={() => setSale(null)}>
-                    Đổi gói
-                  </Button>
-                </div>
-                <div className="grid grid-cols-2 gap-3">
-                  <Field label="Giá bán">
-                    <MoneyInput value={sale.price} onChange={(v) => setSale({ ...sale, price: v })} />
-                  </Field>
-                  <Field label="Hạn dùng" info={INFO.expiry}>
-                    <Input
-                      type="date"
-                      value={sale.expiryDate ?? ""}
-                      onChange={(e) => setSale({ ...sale, expiryDate: e.target.value || null })}
-                    />
-                  </Field>
-                </div>
-                <ul className="divide-y divide-line rounded-[var(--radius-field)] border border-line">
-                  {sale.items.map((it, idx) => (
-                    <li key={it.serviceId} className="flex items-center gap-2 p-3">
-                      <span className="flex-1">{services.get(it.serviceId)?.name ?? "Dịch vụ"}</span>
-                      <Stepper
-                        value={it.sessions}
-                        suffix="buổi"
-                        onChange={(n) =>
-                          setSale({ ...sale, items: sale.items.map((x, i) => (i === idx ? { ...x, sessions: n } : x)) })
-                        }
-                      />
-                    </li>
-                  ))}
-                </ul>
-              </div>
+            )}
+            {sales.length > 0 && (
+              <ul className="mt-3 flex flex-col gap-3">
+                {sales.map((sale) => (
+                  <li key={sale.key} className="flex flex-col gap-3 rounded-[var(--radius-field)] border border-line p-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-semibold">{packageMap.get(sale.packageId)?.name}</span>
+                      <RemoveButton label="Bỏ gói" onClick={() => removeSale(sale.key)} />
+                    </div>
+                    <div className="grid grid-cols-2 gap-3">
+                      <Field label="Giá bán">
+                        <MoneyInput value={sale.price} onChange={(v) => updateSale(sale.key, { price: v })} />
+                      </Field>
+                      <Field label="Hạn dùng" info={INFO.expiry}>
+                        <Input
+                          type="date"
+                          value={sale.expiryDate ?? ""}
+                          onChange={(e) => updateSale(sale.key, { expiryDate: e.target.value || null })}
+                        />
+                      </Field>
+                    </div>
+                    <ul className="divide-y divide-line rounded-[var(--radius-field)] border border-line">
+                      {sale.items.map((it, idx) => (
+                        <li key={it.serviceId} className="flex items-center gap-2 p-3">
+                          <span className="flex-1">{services.get(it.serviceId)?.name ?? "Dịch vụ"}</span>
+                          <Stepper
+                            value={it.sessions}
+                            suffix="buổi"
+                            onChange={(n) =>
+                              updateSale(sale.key, { items: sale.items.map((x, i) => (i === idx ? { ...x, sessions: n } : x)) })
+                            }
+                          />
+                        </li>
+                      ))}
+                    </ul>
+                  </li>
+                ))}
+              </ul>
             )}
           </Section>
         ) : null}
 
-        {(!showProducts && !products.length) || (!showSale && !sale) ? (
+        {(!showProducts && !products.length) || (!showSale && !sales.length) ? (
           <div className="flex flex-wrap gap-2">
             {!showProducts && !products.length && (
               <Button variant="secondary" className="border-prod/40 text-prod-ink hover:border-prod hover:text-prod-ink" onClick={() => setShowProducts(true)}>
                 <Plus className="size-4" /> Mỹ phẩm
               </Button>
             )}
-            {!showSale && !sale && (
+            {!showSale && !sales.length && (
               <Button variant="secondary" className="border-jade/40 text-jade-deep" onClick={() => setShowSale(true)}>
                 <Plus className="size-4" /> Bán gói
               </Button>
@@ -717,11 +775,39 @@ export function RecordForm({
           )}
         </section>
 
+        {total > 0 && (
+          <section className="overflow-hidden rounded-[var(--radius-panel)] border border-money/30 bg-surface">
+            <div className="flex min-h-14 items-center gap-2.5 bg-money-wash px-4 text-base font-semibold text-money-ink">
+              <SectionChip topic="money" icon={Wallet} />
+              Thanh toán
+            </div>
+            <div className="flex flex-col gap-3 p-4">
+              <Field label="Khách trả" htmlFor="received">
+                <div className="flex gap-2">
+                  <MoneyInput id="received" className="flex-1" value={paid} onChange={setReceived} />
+                  {received !== null && received !== total && (
+                    <Button variant="secondary" onClick={() => setReceived(null)}>
+                      Trả đủ
+                    </Button>
+                  )}
+                </div>
+              </Field>
+              <div className="flex items-baseline justify-between gap-3">
+                <span className="text-sm font-medium text-ink-soft">Còn nợ</span>
+                <span className={cn("num text-lg font-semibold", debt > 0 ? "text-lotus" : "text-muted")}>
+                  {debt < 0 ? "Vượt tổng thu" : fmtMoney(debt)}
+                </span>
+              </div>
+            </div>
+          </section>
+        )}
+
         {/* Save bar: pinned above the tab bar on phones, in the column on desktop */}
         <div className="fixed inset-x-0 z-20 flex items-center gap-3 border-t border-line bg-surface/95 px-4 py-2.5 backdrop-blur [bottom:calc(env(safe-area-inset-bottom)+3.75rem)] md:static md:flex-col md:items-stretch md:rounded-[var(--radius-panel)] md:border md:border-money/30 md:bg-money-wash md:p-4">
           <div className="flex flex-col md:flex-row md:items-baseline md:justify-between">
             <span className="text-xs font-medium text-money-ink md:text-sm">Tổng thu</span>
             <span className="num text-lg font-semibold text-money-ink md:text-xl">{fmtMoney(total)}</span>
+            {debt > 0 && <span className="num text-xs font-medium text-lotus md:hidden">Nợ {fmtMoney(debt)}</span>}
           </div>
           <Button className="flex-1 md:w-full" onClick={save} disabled={pending}>
             {pending ? "Đang lưu…" : "Lưu"}

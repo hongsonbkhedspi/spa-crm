@@ -66,19 +66,35 @@ model User {
   customerPackages CustomerPackage[]
   appointments     Appointment[]
   campaigns        Campaign[]
+  visitPayments    VisitPayment[]
 
   @@map("users")
 }
 
+/// Money received for a visit: at the counter when it is recorded, then each debt repayment.
+model VisitPayment {
+  id        Int      @id @default(autoincrement())
+  visitId   Int      @map("visit_id")
+  amount    Int
+  paidAt    DateTime @default(now()) @map("paid_at") @db.Timestamptz(6)
+  createdBy Int?     @map("created_by")
+
+  visit   Visit @relation(fields: [visitId], references: [id], onDelete: Cascade)
+  creator User? @relation(fields: [createdBy], references: [id])
+
+  @@index([visitId])
+  @@map("visit_payments")
+}
+
 model Session {
-  id        String   @id // sha256 of the cookie token
-  userId    Int      @map("user_id")
-  expiresAt DateTime @map("expires_at") @db.Timestamptz(6)
-  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  id         String   @id // sha256 of the cookie token
+  userId     Int      @map("user_id")
+  expiresAt  DateTime @map("expires_at") @db.Timestamptz(6)
+  createdAt  DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
   lastSeenAt DateTime @default(now()) @map("last_seen_at") @db.Timestamptz(6)
-  userAgent String?  @map("user_agent")
-  ip        String?
-  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  userAgent  String?  @map("user_agent")
+  ip         String?
+  user       User     @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@index([userId])
   @@map("sessions")
@@ -210,15 +226,18 @@ model Visit {
   customerId Int      @map("customer_id")
   visitDate  DateTime @map("visit_date") @db.Date
   note       String?
+  /// Still owed: visit total − sum of payments. Kept in step with `payments` in the same transaction.
+  debt       Int      @default(0)
   createdBy  Int?     @map("created_by")
   createdAt  DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
 
-  customer     Customer      @relation(fields: [customerId], references: [id])
-  creator      User?         @relation(fields: [createdBy], references: [id])
+  customer     Customer          @relation(fields: [customerId], references: [id])
+  creator      User?             @relation(fields: [createdBy], references: [id])
   items        VisitItem[]
   productSales ProductSale[]
   appointments Appointment[]
   packagesSold CustomerPackage[]
+  payments     VisitPayment[]
 
   @@index([visitDate])
   @@index([customerId])
