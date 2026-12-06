@@ -4,7 +4,8 @@ import { db } from "@/lib/db";
 import { requireOwner, requireUser } from "@/lib/auth";
 import { run, UserError, type ActionResult } from "@/lib/action";
 import { refundSession } from "@/lib/packages";
-import { fmtInstantDate, instantToTimeStr } from "@/lib/dates";
+import { returnSalesStock } from "@/lib/stock";
+import { fmtDate, fmtInstantDate, instantToTimeStr, todayStr } from "@/lib/dates";
 import { fmtMoney } from "@/lib/format";
 
 export type VisitPayments = {
@@ -66,10 +67,13 @@ export async function addVisitPayment(visitId: number, amount: number): Promise<
 /** Owner only: delete a visit, give package sessions back, drop its product sales. */
 export async function deleteVisit(id: number): Promise<ActionResult> {
   return run(async () => {
-    await requireOwner();
+    const user = await requireOwner();
     let refunded = 0;
     await db.$transaction(async (tx) => {
-      const v = await tx.visit.findUnique({ where: { id }, include: { items: true } });
+      const v = await tx.visit.findUnique({
+        where: { id },
+        include: { items: true, productSales: { select: { id: true } }, customer: { select: { name: true } } },
+      });
       if (!v) throw new UserError("Lượt ghi nhận không còn tồn tại");
       for (const it of v.items) {
         if (it.customerPackageItemId) {
@@ -77,6 +81,13 @@ export async function deleteVisit(id: number): Promise<ActionResult> {
           refunded++;
         }
       }
+      await returnSalesStock(
+        tx,
+        v.productSales.map((s) => s.id),
+        todayStr(),
+        `Xoá lượt ${fmtDate(v.visitDate)} · ${v.customer.name}`,
+        user.id,
+      );
       await tx.productSale.deleteMany({ where: { visitId: id } });
       await tx.visit.delete({ where: { id } });
     });

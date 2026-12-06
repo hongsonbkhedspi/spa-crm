@@ -1,5 +1,5 @@
 import Link from "next/link";
-import { AlertTriangle, CalendarPlus, ChevronRight, Clock } from "lucide-react";
+import { AlertTriangle, CalendarPlus, ChevronRight, Clock, Package } from "lucide-react";
 import { db } from "@/lib/db";
 import { requireUser } from "@/lib/auth";
 import { getSettings } from "@/lib/settings";
@@ -28,7 +28,7 @@ export default async function TodayPage() {
   const todayDate = strToDate(today);
   const now = new Date();
 
-  const [todays, upcoming, overdue, products, productCount, packages, lastGoodBackup, visitCount, serviceSum, productSum, packageSum] =
+  const [todays, upcoming, overdue, products, productCount, packages, lastGoodBackup, visitCount, serviceSum, productSum, packageSum, lowStock] =
     await Promise.all([
       loadAppointments({
         scheduledAt: { gte: dayStart(today), lt: dayStart(addDays(today, 1)) },
@@ -56,6 +56,12 @@ export default async function TodayPage() {
       db.visitItem.aggregate({ where: { visit: { visitDate: todayDate } }, _sum: { price: true } }),
       db.productSale.aggregate({ where: { saleDate: todayDate }, _sum: { price: true } }),
       db.customerPackage.aggregate({ where: { purchaseDate: todayDate, status: { not: "cancelled" } }, _sum: { paidAmount: true } }),
+      // Same rule as isLowStock: an alert level is set and stock has reached it.
+      db.product.findMany({
+        where: { active: true, minStock: { gt: 0 }, stock: { lte: db.product.fields.minStock } },
+        orderBy: [{ stock: "asc" }, { name: "asc" }],
+        select: { id: true, name: true, stock: true, minStock: true },
+      }),
     ]);
   const takings = (serviceSum._sum.price ?? 0) + (productSum._sum.price ?? 0) + (packageSum._sum.paidAmount ?? 0);
 
@@ -295,6 +301,36 @@ export default async function TodayPage() {
           )}
         </Panel>
       </div>
+
+      {lowStock.length > 0 && (
+        <Panel
+          id="can-nhap-hang"
+          topic="prod"
+          icon={Package}
+          title="Cần nhập hàng"
+          count={lowStock.length}
+          aside={
+            <Link href="/kho?low=1" className={headerLinkClass("prod")}>
+              Mở kho
+            </Link>
+          }
+          bodyClassName="py-0"
+        >
+          <ul className="divide-y divide-line">
+            {lowStock.slice(0, 5).map((p) => (
+              <li key={p.id}>
+                <Link href={`/kho/${p.id}`} className="flex min-h-12 items-center justify-between gap-3 py-2.5 hover:text-prod-ink">
+                  <span className="min-w-0 truncate font-medium">{p.name}</span>
+                  <Tag tone={p.stock <= 0 ? "lotus" : "turmeric"}>
+                    {p.stock <= 0 ? "Hết hàng" : `Còn ${p.stock}`}
+                    <span className="num font-normal opacity-80">/ tối thiểu {p.minStock}</span>
+                  </Tag>
+                </Link>
+              </li>
+            ))}
+          </ul>
+        </Panel>
+      )}
     </div>
   );
 }

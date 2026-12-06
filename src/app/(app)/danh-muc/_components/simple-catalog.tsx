@@ -1,5 +1,6 @@
 "use client";
 import { useMemo, useState, useTransition } from "react";
+import Link from "next/link";
 import { Plus } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
@@ -20,7 +21,16 @@ import {
 } from "@/actions/catalog";
 import { MoneyInput, NumberInput } from "./money-input";
 
-export type CatalogRow = { id: number; name: string; price: number; days: number | null; active: boolean };
+export type CatalogRow = {
+  id: number;
+  name: string;
+  price: number;
+  days: number | null;
+  active: boolean;
+  /** Products only. */
+  stock?: number;
+  minStock?: number;
+};
 
 type Kind = "service" | "product";
 
@@ -41,13 +51,13 @@ const CFG = {
     daysLabel: "Số ngày dùng",
     daysInfo: INFO.usageDays,
     daysRequired: true,
-    save: (r: Draft) => saveProduct({ id: r.id, name: r.name, price: r.price ?? 0, usageDays: r.days ?? 0 }),
+    save: (r: Draft) => saveProduct({ id: r.id, name: r.name, price: r.price ?? 0, usageDays: r.days ?? 0, minStock: r.minStock ?? 0 }),
     setActive: setProductActive,
     remove: deleteProduct,
   },
 } as const;
 
-type Draft = { id?: number; name: string; price: number | null; days: number | null };
+type Draft = { id?: number; name: string; price: number | null; days: number | null; minStock?: number | null };
 
 export function SimpleCatalog({ kind, rows }: { kind: Kind; rows: CatalogRow[] }) {
   const cfg = CFG[kind];
@@ -84,7 +94,7 @@ export function SimpleCatalog({ kind, rows }: { kind: Kind; rows: CatalogRow[] }
       <PageHeader
         title={cfg.title}
         actions={
-          <Button onClick={() => setDraft({ name: "", price: null, days: null })}>
+          <Button onClick={() => setDraft({ name: "", price: null, days: null, minStock: null })}>
             <Plus className="size-4" /> Thêm {cfg.noun}
           </Button>
         }
@@ -110,7 +120,7 @@ export function SimpleCatalog({ kind, rows }: { kind: Kind; rows: CatalogRow[] }
         <Empty
           action={
             rows.length === 0 && (
-              <Button variant="secondary" onClick={() => setDraft({ name: "", price: null, days: null })}>
+              <Button variant="secondary" onClick={() => setDraft({ name: "", price: null, days: null, minStock: null })}>
                 Thêm {cfg.noun} đầu tiên
               </Button>
             )
@@ -138,6 +148,17 @@ export function SimpleCatalog({ kind, rows }: { kind: Kind; rows: CatalogRow[] }
                 <div className="min-w-0">
                   <span className={cn("font-medium", !r.active && "text-muted")}>{r.name}</span>
                   {!r.active && <Tag className="ml-2">Ngừng bán</Tag>}
+                  {r.stock !== undefined && (
+                    <Link
+                      href={`/kho/${r.id}`}
+                      className={cn(
+                        "num ml-2 whitespace-nowrap text-xs underline-offset-2 hover:underline",
+                        r.stock <= 0 ? "text-lotus" : r.minStock && r.stock <= r.minStock ? "text-turmeric" : "text-ink-soft",
+                      )}
+                    >
+                      Tồn {r.stock}
+                    </Link>
+                  )}
                 </div>
                 <span className="num text-right font-medium md:order-none">{fmtMoney(r.price)}</span>
                 <span className="num text-sm text-ink-soft md:text-right">
@@ -145,7 +166,7 @@ export function SimpleCatalog({ kind, rows }: { kind: Kind; rows: CatalogRow[] }
                   {r.days ? `${r.days} ngày` : "—"}
                 </span>
                 <div className="col-span-2 flex flex-wrap justify-start gap-1 md:col-span-1 md:justify-end">
-                  <Button variant="ghost" size="sm" onClick={() => setDraft({ id: r.id, name: r.name, price: r.price, days: r.days })}>
+                  <Button variant="ghost" size="sm" onClick={() => setDraft({ id: r.id, name: r.name, price: r.price, days: r.days, minStock: r.minStock ?? null })}>
                     Sửa
                   </Button>
                   <Button
@@ -189,6 +210,13 @@ export function SimpleCatalog({ kind, rows }: { kind: Kind; rows: CatalogRow[] }
                 <NumberInput id="cat-days" suffix="ngày" value={draft.days} onChange={(days) => setDraft({ ...draft, days })} />
               </Field>
             </div>
+            {kind === "product" && (
+              <div className="grid grid-cols-2 gap-3">
+                <Field label="Tồn tối thiểu" htmlFor="cat-min" info={INFO.minStock}>
+                  <NumberInput id="cat-min" value={draft.minStock ?? null} onChange={(minStock) => setDraft({ ...draft, minStock })} />
+                </Field>
+              </div>
+            )}
             <div className="sticky bottom-0 -mx-5 mt-2 flex justify-end gap-2 border-t border-line bg-surface px-5 pt-3">
               <Button variant="quiet" onClick={() => setDraft(null)}>
                 Huỷ

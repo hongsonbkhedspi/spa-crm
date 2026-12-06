@@ -50,6 +50,15 @@ enum BackupTrigger {
   manual
 }
 
+/// Why a product's stock changed: first count, goods received, sold, sale undone (visit deleted), stocktake/adjustment.
+enum StockMoveKind {
+  opening
+  receipt
+  sale
+  sale_return
+  adjust
+}
+
 model User {
   id           Int       @id @default(autoincrement())
   username     String    @unique
@@ -67,6 +76,8 @@ model User {
   appointments     Appointment[]
   campaigns        Campaign[]
   visitPayments    VisitPayment[]
+  stockReceipts    StockReceipt[]
+  stockMovements   StockMovement[]
 
   @@map("users")
 }
@@ -151,10 +162,80 @@ model Product {
   price     Int     @default(0)
   usageDays Int     @map("usage_days")
   active    Boolean @default(true)
+  /// Units in stock now (may go below 0 when sold before the receipt is entered). Changed only together with a StockMovement.
+  stock     Int     @default(0)
+  /// "Cần nhập thêm" when stock <= min_stock; 0 = no alert.
+  minStock  Int     @default(0) @map("min_stock")
+  /// Weighted-average purchase cost per unit (VND), recomputed on every receipt.
+  avgCost   Int     @default(0) @map("avg_cost")
 
-  sales ProductSale[]
+  sales        ProductSale[]
+  receiptItems StockReceiptItem[]
+  movements    StockMovement[]
 
   @@map("products")
+}
+
+/// A delivery of cosmetics from a supplier (phiếu nhập hàng).
+model StockReceipt {
+  id          Int      @id @default(autoincrement())
+  receiptDate DateTime @map("receipt_date") @db.Date
+  supplier    String?
+  note        String?
+  total       Int      @default(0)
+  createdBy   Int?     @map("created_by")
+  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  items     StockReceiptItem[]
+  movements StockMovement[]
+  creator   User?              @relation(fields: [createdBy], references: [id])
+
+  @@index([receiptDate])
+  @@map("stock_receipts")
+}
+
+model StockReceiptItem {
+  id        Int @id @default(autoincrement())
+  receiptId Int @map("receipt_id")
+  productId Int @map("product_id")
+  quantity  Int
+  /// Purchase price per unit (VND).
+  unitCost  Int @map("unit_cost")
+  /// unit_cost × quantity, possibly rounded/discounted by hand.
+  lineTotal Int @map("line_total")
+
+  receipt StockReceipt @relation(fields: [receiptId], references: [id], onDelete: Cascade)
+  product Product      @relation(fields: [productId], references: [id])
+
+  @@index([receiptId])
+  @@map("stock_receipt_items")
+}
+
+/// Stock ledger (thẻ kho): one row per change of products.stock, written in the same transaction.
+model StockMovement {
+  id            Int           @id @default(autoincrement())
+  productId     Int           @map("product_id")
+  kind          StockMoveKind
+  /// Signed change in units.
+  quantity      Int
+  stockAfter    Int           @map("stock_after")
+  /// receipt/opening: purchase price; sale/sale_return: average cost at that moment.
+  unitCost      Int?          @map("unit_cost")
+  moveDate      DateTime      @map("move_date") @db.Date
+  note          String?
+  receiptId     Int?          @map("receipt_id")
+  productSaleId Int?          @map("product_sale_id")
+  createdBy     Int?          @map("created_by")
+  createdAt     DateTime      @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  product     Product       @relation(fields: [productId], references: [id])
+  receipt     StockReceipt? @relation(fields: [receiptId], references: [id], onDelete: SetNull)
+  productSale ProductSale?  @relation(fields: [productSaleId], references: [id], onDelete: SetNull)
+  creator     User?         @relation(fields: [createdBy], references: [id])
+
+  @@index([productId, id])
+  @@index([productSaleId])
+  @@map("stock_movements")
 }
 
 model Package {
@@ -276,10 +357,11 @@ model ProductSale {
   createdBy      Int?           @map("created_by")
   createdAt      DateTime       @default(now()) @map("created_at") @db.Timestamptz(6)
 
-  customer Customer @relation(fields: [customerId], references: [id])
-  product  Product  @relation(fields: [productId], references: [id])
-  visit    Visit?   @relation(fields: [visitId], references: [id], onDelete: SetNull)
-  creator  User?    @relation(fields: [createdBy], references: [id])
+  customer       Customer        @relation(fields: [customerId], references: [id])
+  product        Product         @relation(fields: [productId], references: [id])
+  visit          Visit?          @relation(fields: [visitId], references: [id], onDelete: SetNull)
+  creator        User?           @relation(fields: [createdBy], references: [id])
+  stockMovements StockMovement[]
 
   @@index([followUpStatus, runOutDate])
   @@index([customerId])

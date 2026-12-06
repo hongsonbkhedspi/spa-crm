@@ -7,7 +7,7 @@ export type NavItem = {
   icon: string;
   /** Colour family of the page; the nav icon uses it so menu and blocks match. */
   topic: Topic;
-  badge?: "packages" | "products";
+  badge?: "packages" | "products" | "stock";
   ownerOnly?: boolean;
   group?: "main" | "catalog";
 };
@@ -20,6 +20,7 @@ export const NAV: NavItem[] = [
   { href: "/lich-hen", label: "Lịch hẹn", icon: "calendar", topic: "appt" },
   { href: "/goi", label: "Gói liệu trình", icon: "beads", topic: "pkg", badge: "packages" },
   { href: "/my-pham-sap-het", label: "Mỹ phẩm sắp hết", icon: "droplet", topic: "prod", badge: "products" },
+  { href: "/kho", label: "Kho mỹ phẩm", icon: "package", topic: "prod", badge: "stock" },
   { href: "/khach-hang", label: "Khách hàng", icon: "users", topic: "cust" },
   { href: "/khuyen-mai", label: "Khuyến mãi", icon: "send", topic: "money" },
   { href: "/danh-muc/dich-vu", label: "Dịch vụ", icon: "sparkles", topic: "neutral", ownerOnly: true, group: "catalog" },

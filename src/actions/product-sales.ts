@@ -4,6 +4,7 @@ import { db } from "@/lib/db";
 import { requireUser } from "@/lib/auth";
 import { run, UserError, type ActionResult } from "@/lib/action";
 import { isDateStr, strToDate } from "@/lib/dates";
+import { sellStock } from "@/lib/stock";
 
 export type ProductOption = { id: number; name: string; price: number; usageDays: number };
 
@@ -36,16 +37,25 @@ export async function createProductSale(input: ProductSaleInput): Promise<Action
     if (!Number.isFinite(input.price) || input.price < 0) throw new UserError("Giá không hợp lệ");
     if (!isDateStr(input.saleDate) || !isDateStr(input.runOutDate)) throw new UserError("Ngày không hợp lệ");
     if (input.runOutDate < input.saleDate) throw new UserError("Ngày dự kiến hết phải sau ngày mua");
-    await db.productSale.create({
-      data: {
-        customerId: input.customerId,
-        productId: product.id,
-        quantity: input.quantity,
-        price: Math.round(input.price),
-        saleDate: strToDate(input.saleDate),
-        runOutDate: strToDate(input.runOutDate),
-        createdBy: user.id,
-      },
+    const customer = await db.customer.findUnique({ where: { id: input.customerId }, select: { name: true } });
+    if (!customer) throw new UserError("Không tìm thấy khách");
+    await db.$transaction(async (tx) => {
+      const sale = await tx.productSale.create({
+        data: {
+          customerId: input.customerId,
+          productId: product.id,
+          quantity: input.quantity,
+          price: Math.round(input.price),
+          saleDate: strToDate(input.saleDate),
+          runOutDate: strToDate(input.runOutDate),
+          createdBy: user.id,
+        },
+      });
+      await sellStock(
+        tx,
+        { id: sale.id, productId: product.id, quantity: input.quantity, date: input.saleDate, customerName: customer.name },
+        user.id,
+      );
     });
     revalidatePath("/", "layout");
     return { ok: true, data: { productName: product.name } };

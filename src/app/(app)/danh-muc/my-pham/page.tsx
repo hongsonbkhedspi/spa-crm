@@ -10,7 +10,15 @@ export default async function ProductsPage() {
   return (
     <SimpleCatalog
       kind="product"
-      rows={rows.map((r) => ({ id: r.id, name: r.name, price: r.price, days: r.usageDays, active: r.active }))}
+      rows={rows.map((r) => ({
+        id: r.id,
+        name: r.name,
+        price: r.price,
+        days: r.usageDays,
+        active: r.active,
+        stock: r.stock,
+        minStock: r.minStock,
+      }))}
     />
   );
 }

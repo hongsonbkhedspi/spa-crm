@@ -253,7 +253,11 @@ async function unseed() {
   for (const p of PRODUCTS) {
     const row = await db.product.findFirst({ where: { name: p.name } });
     if (!row) continue;
-    if ((await db.productSale.count({ where: { productId: row.id } })) === 0) await db.product.delete({ where: { id: row.id } });
+    const used =
+      (await db.productSale.count({ where: { productId: row.id } })) +
+      (await db.stockMovement.count({ where: { productId: row.id } })) +
+      (await db.stockReceiptItem.count({ where: { productId: row.id } }));
+    if (used === 0) await db.product.delete({ where: { id: row.id } });
     else kept++;
   }
   for (const s of SERVICES) {

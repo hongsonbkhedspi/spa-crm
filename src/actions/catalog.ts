@@ -5,7 +5,7 @@ import { requireOwner } from "@/lib/auth";
 import { run, UserError, type ActionResult } from "@/lib/action";
 
 type ServiceInput = { id?: number; name: string; price: number; recallDays: number | null };
-type ProductInput = { id?: number; name: string; price: number; usageDays: number };
+type ProductInput = { id?: number; name: string; price: number; usageDays: number; minStock?: number | null };
 type PackageInput = {
   id?: number;
   name: string;
@@ -41,6 +41,7 @@ async function assertNewName(kind: "service" | "product" | "package", name: stri
 function revalidateCatalog() {
   revalidatePath("/danh-muc", "layout");
   revalidatePath("/ghi-nhan");
+  revalidatePath("/kho", "layout");
 }
 
 // ---------------- Services ----------------
@@ -96,7 +97,13 @@ export async function saveProduct(input: ProductInput): Promise<ActionResult<{ i
     await requireOwner();
     const usageDays = nonNeg(input.usageDays, "Số ngày dùng");
     if (!usageDays) throw new UserError("Nhập số ngày dùng");
-    const data = { name: cleanName(input.name), price: nonNeg(input.price, "Giá") ?? 0, usageDays };
+    const data = {
+      name: cleanName(input.name),
+      price: nonNeg(input.price, "Giá") ?? 0,
+      usageDays,
+      // Left out (quick add on Ghi nhận) = keep the current alert level.
+      ...(input.minStock !== undefined && { minStock: nonNeg(input.minStock, "Tồn tối thiểu") ?? 0 }),
+    };
     if (!input.id) await assertNewName("product", data.name);
     const { id } = input.id
       ? await db.product.update({ where: { id: input.id }, data })
@@ -117,7 +124,11 @@ export async function setProductActive(id: number, active: boolean): Promise<Act
 export async function deleteProduct(id: number): Promise<ActionResult> {
   return run(async () => {
     await requireOwner();
-    if ((await db.productSale.count({ where: { productId: id } })) > 0) {
+    const used =
+      (await db.productSale.count({ where: { productId: id } })) +
+      (await db.stockMovement.count({ where: { productId: id } })) +
+      (await db.stockReceiptItem.count({ where: { productId: id } }));
+    if (used > 0) {
       await db.product.update({ where: { id }, data: { active: false } });
       revalidateCatalog();
       return { ok: true, message: "Đã ngừng bán (đã có giao dịch)" };

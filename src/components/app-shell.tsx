@@ -9,7 +9,7 @@ import { TOPIC, type Topic } from "./ui/topic";
 import { NavIcon } from "./nav-icon";
 import { MOBILE_TABS, NAV, isActive, navFor } from "./nav";
 
-type Counts = { packages: number; products: number };
+type Counts = { packages: number; products: number; stock: number };
 
 export function AppShell({
   user,
@@ -26,8 +26,9 @@ export function AppShell({
   const items = navFor(user.role);
   const main = items.filter((i) => i.group !== "catalog");
   const catalog = items.filter((i) => i.group === "catalog");
-  const moreCount = counts.packages + counts.products;
-  const onRecord = pathname.startsWith("/ghi-nhan");
+  const moreCount = counts.packages + counts.products + counts.stock;
+  // Pages with their own pinned save bar, which the floating "+ Ghi nhận" would cover.
+  const onRecord = ["/ghi-nhan", "/kho/nhap/moi", "/kho/kiem-ke"].some((p) => pathname.startsWith(p));
 
   return (
     <div className="min-h-dvh md:grid md:grid-cols-[232px_1fr]">
@@ -120,7 +121,7 @@ function SideLink({
   label: string;
   icon: string;
   topic: Topic;
-  badge?: "packages" | "products";
+  badge?: "packages" | "products" | "stock";
   active: boolean;
   count: number;
 }) {
@@ -139,7 +140,7 @@ function SideLink({
           <NavIcon name={icon} className="size-[17px]" />
         </span>
         <span className="flex-1 truncate">{label}</span>
-        <CountBadge n={count} topic={badge === "packages" ? "pkg" : badge === "products" ? "prod" : "alert"} />
+        <CountBadge n={count} topic={badge === "packages" ? "pkg" : badge ? "prod" : "alert"} />
       </Link>
     </li>
   );

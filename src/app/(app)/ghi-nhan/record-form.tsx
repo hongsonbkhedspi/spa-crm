@@ -21,7 +21,7 @@ import { QuickAddOption, QuickPackage, QuickProduct, QuickService } from "./quic
 
 export type Catalog = {
   services: { id: number; name: string; price: number; recallDays: number | null }[];
-  products: { id: number; name: string; price: number; usageDays: number }[];
+  products: { id: number; name: string; price: number; usageDays: number; stock: number }[];
   packages: {
     id: number;
     name: string;
@@ -405,7 +405,7 @@ export function RecordForm({
     [catalog.services],
   );
   const productItems = useMemo(
-    () => catalog.products.map((p) => ({ value: p.id, label: p.name, sub: fmtMoney(p.price) })),
+    () => catalog.products.map((p) => ({ value: p.id, label: p.name, sub: `${fmtMoney(p.price)} · tồn ${p.stock}` })),
     [catalog.products],
   );
   const selectedServiceIds = useMemo(() => [...new Set(lines.map((l) => l.serviceId))], [lines]);
@@ -601,6 +601,11 @@ export function RecordForm({
                         onChange={(v) => setProducts((ps) => ps.map((x) => (x.key === p.key ? { ...x, price: v } : x)))}
                       />
                       <RemoveButton onClick={() => setProducts((ps) => ps.filter((x) => x.key !== p.key))} />
+                      {p.qty > prod.stock && (
+                        <span className="basis-full text-xs font-medium text-turmeric">
+                          {prod.stock > 0 ? `Kho chỉ còn ${prod.stock}` : "Kho đã hết hàng"} · vẫn lưu được
+                        </span>
+                      )}
                     </li>
                   );
                 })}

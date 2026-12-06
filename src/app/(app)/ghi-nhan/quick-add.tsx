@@ -125,7 +125,7 @@ export function QuickProduct({ name: initialName, onCreated, onCancel }: { name:
       const r = await saveProduct(input);
       if (!r.ok) return void toast.error(r.error);
       toast.success(`Đã thêm mỹ phẩm ${name.trim()}`);
-      onCreated({ id: r.data!.id, name: name.trim(), price: input.price, usageDays: input.usageDays });
+      onCreated({ id: r.data!.id, name: name.trim(), price: input.price, usageDays: input.usageDays, stock: 0 });
     });
 
   return (

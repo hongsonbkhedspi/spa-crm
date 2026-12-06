@@ -51,7 +51,7 @@ export default async function MorePage() {
   );
 }
 
-function Group({ items, counts }: { items: NavItem[]; counts: { packages: number; products: number } }) {
+function Group({ items, counts }: { items: NavItem[]; counts: { packages: number; products: number; stock: number } }) {
   return (
     <ul className="divide-y divide-line overflow-hidden rounded-[var(--radius-panel)] border border-line bg-surface">
       {items.map((n) => (

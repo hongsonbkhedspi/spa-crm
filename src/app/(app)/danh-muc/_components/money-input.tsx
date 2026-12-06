@@ -10,17 +10,22 @@ export function MoneyInput({
   id,
   placeholder = "0",
   suffix = "đ",
+  className,
+  "aria-label": ariaLabel,
 }: {
   value: number | null;
   onChange: (n: number | null) => void;
   id?: string;
   placeholder?: string;
   suffix?: string;
+  className?: string;
+  "aria-label"?: string;
 }) {
   return (
-    <div className="relative">
+    <div className={className ? `relative ${className}` : "relative"}>
       <Input
         id={id}
+        aria-label={ariaLabel}
         inputMode="numeric"
         autoComplete="off"
         className="num pr-8"

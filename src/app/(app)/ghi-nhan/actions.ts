@@ -7,6 +7,7 @@ import { run, UserError, type ActionResult } from "@/lib/action";
 import { dateToStr, isDateStr, isTimeStr, strToDate, toInstant, todayStr } from "@/lib/dates";
 import { deductSession, expireOverduePackages } from "@/lib/packages";
 import { computeRunOut } from "@/lib/products";
+import { sellStock } from "@/lib/stock";
 import { fmtMoney } from "@/lib/format";
 
 export type CustomerPackageCtx = {
@@ -212,7 +213,7 @@ export async function saveVisit(raw: VisitInput): Promise<ActionResult<{ visitId
         for (const p of input.products) {
           const prod = byId.get(p.productId);
           if (!prod) throw new UserError("Không tìm thấy mỹ phẩm");
-          await tx.productSale.create({
+          const sale = await tx.productSale.create({
             data: {
               customerId: customer.id,
               productId: prod.id,
@@ -224,6 +225,11 @@ export async function saveVisit(raw: VisitInput): Promise<ActionResult<{ visitId
               createdBy: user.id,
             },
           });
+          await sellStock(
+            tx,
+            { id: sale.id, productId: prod.id, quantity: p.quantity, date: input.visitDate, customerName: customer.name },
+            user.id,
+          );
         }
         if (!summary.length) summary.push(`${input.products.length} mỹ phẩm`);
       }

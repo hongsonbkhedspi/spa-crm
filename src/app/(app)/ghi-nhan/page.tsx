@@ -27,7 +27,7 @@ export default async function RecordPage({
 
   const catalog: Catalog = {
     services: services.map((s) => ({ id: s.id, name: s.name, price: s.price, recallDays: s.recallDays })),
-    products: products.map((p) => ({ id: p.id, name: p.name, price: p.price, usageDays: p.usageDays })),
+    products: products.map((p) => ({ id: p.id, name: p.name, price: p.price, usageDays: p.usageDays, stock: p.stock })),
     packages: packages.map((p) => ({
       id: p.id,
       name: p.name,

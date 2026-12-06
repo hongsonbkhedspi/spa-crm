@@ -6,6 +6,7 @@ import {
   FlaskConical,
   Layers,
   MoreHorizontal,
+  Package,
   PenLine,
   Send,
   Settings,
@@ -41,6 +42,7 @@ const ICONS: Record<string, React.ComponentType<{ className?: string }>> = {
   shield: ShieldCheck,
   settings: Settings,
   more: MoreHorizontal,
+  package: Package,
 };
 
 export function NavIcon({ name, className }: { name: string; className?: string }) {

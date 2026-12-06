@@ -44,4 +44,7 @@ export const INFO = {
   packageExpiryDays: "Gói còn buổi mà hạn dùng còn ít hơn số ngày này sẽ hiện trong mục Gói cần chú ý.",
   runOut: "Tự tính = ngày mua + số ngày dùng × số lượng. Sửa được.",
   expiry: "Tự tính = ngày mua + hạn dùng của gói. Sửa được.",
+  minStock: "Còn bằng hoặc ít hơn số này thì báo cần nhập thêm. Để 0 nếu không cần báo.",
+  avgCost: "Giá nhập trung bình của hàng đang có, tính lại sau mỗi lần nhập.",
+  openingCount: "Lần đếm đầu tiên của mỹ phẩm là tồn đầu kỳ, nhập kèm giá nhập nếu biết.",
 } as const;
